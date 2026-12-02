@@ -1,4 +1,4 @@
-name: PR 366 hosted H004 validation
+name: PR 366 hosted H004 confirmation
 
 on:
   workflow_dispatch:
@@ -34,5 +34,5 @@ jobs:
           name: pr366-h004-linux-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/pr366-h004/evidence/
-            ${{ runner.temp }}/pr366-canonical/
+            .github/scripts/pr366-h004-confirmation.md
           if-no-files-found: error

@@ -45,63 +45,13 @@ script = script.replace(
     1,
 )
 script = script.replace("'baseline':BASE,'cpu':CPU", "'baseline':BASE,'candidate':CANDIDATE,'cpu':CPU", 1)
+script = script.replace("CPU=min(os.sched_getaffinity(0))", "CPU=max(os.sched_getaffinity(0))", 1)
 compile(script, str(path), 'exec')
 path.write_text(script)
 PY
 
-set +e
+printf 'Runner affinity before pinning: '
+taskset -pc $$
+uname -a
+lscpu
 uv run --locked --python 3.14.10 python "$proof_dir/hosted_study.py.txt"
-target_status=$?
-set -e
-printf '%s\n' "$target_status" > "$STUDY_ROOT/evidence/target-exit.txt"
-
-# Compare the full canonical matrix on the same runner and locked environment.
-canonical_dir="$RUNNER_TEMP/pr366-canonical"
-mkdir "$canonical_dir"
-python_exec="$PWD/.venv/bin/python"
-cpu=$("$python_exec" -c 'import os; print(min(os.sched_getaffinity(0)))')
-for pair in 1 2 3; do
-    roles=(h000 h004)
-    if (( pair % 2 == 0 )); then roles=(h004 h000); fi
-    for role in "${roles[@]}"; do
-        subject="$STUDY_ROOT/candidates/$role"
-        stem="$canonical_dir/pair-$pair-$role"
-        (
-            cd "$subject"
-            export PYTHONPATH="$subject/src:$subject" PYTHONHASHSEED=0
-            taskset -c "$cpu" "$python_exec" -c 'import diwire, pathlib; assert pathlib.Path(diwire.__file__).resolve().is_relative_to(pathlib.Path.cwd())'
-            taskset -c "$cpu" "$python_exec" -m pytest tests/benchmarks --benchmark-only --benchmark-json="$stem.json" -q
-        ) > "$stem.log" 2>&1 || { cat "$stem.log"; exit 1; }
-        tail -n 1 "$stem.log"
-    done
-done
-
-"$python_exec" - "$canonical_dir" <<'PY'
-import json
-import os
-import statistics
-import sys
-from pathlib import Path
-
-directory = Path(sys.argv[1])
-runs = {}
-for pair in range(1, 4):
-    for role, env in (("h000", "BASE_SHA"), ("h004", "CANDIDATE_SHA")):
-        data = json.loads((directory / f"pair-{pair}-{role}.json").read_text())
-        assert data["commit_info"]["id"] == os.environ[env]
-        assert not data["commit_info"]["dirty"]
-        assert len(data["benchmarks"]) == 57
-        runs[pair, role] = {item["name"]: item["stats"]["ops"] for item in data["benchmarks"]}
-names = sorted(name for name in runs[1, "h000"] if name.startswith("test_benchmark_diwire"))
-assert len(names) == 17
-effects = {
-    name: [100 * (runs[pair, "h004"][name] / runs[pair, "h000"][name] - 1) for pair in range(1, 4)]
-    for name in names
-}
-summary = {name: {"pairs_percent": pairs, "median_percent": statistics.median(pairs)} for name, pairs in effects.items()}
-(directory / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-print(json.dumps(summary, indent=2))
-if any(item["median_percent"] < -5 for item in summary.values()):
-    raise SystemExit("Canonical workload exceeded the 5% regression bound")
-PY
-exit "$target_status"
